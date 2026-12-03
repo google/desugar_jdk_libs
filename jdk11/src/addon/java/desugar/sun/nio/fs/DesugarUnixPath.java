@@ -26,7 +26,6 @@ import static java.util.Arrays.stream;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
-import java.nio.file.AccessMode;
 import java.nio.file.FileSystem;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -36,7 +35,6 @@ import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -340,11 +338,37 @@ public class DesugarUnixPath implements Path {
 
   @Override
   public DesugarUnixPath toRealPath(LinkOption... options) throws IOException {
-    getFileSystem().provider().checkAccess(this, AccessMode.READ);
-    if (Arrays.asList(options).contains(LinkOption.NOFOLLOW_LINKS)) {
-      return toAbsolutePath();
+    DesugarUnixPath absolute = toAbsolutePath();
+    if (DesugarUtil.followLinks(options)) {
+      File file = absolute.toFile();
+      DesugarBasicFileAttributes.checkExists(file, /* followLinks= */ true, toString());
+      return new DesugarUnixPath(fileSystem, file.getCanonicalPath(), userDir, rootDir);
     }
-    return new DesugarUnixPath(fileSystem, toFile().getCanonicalPath(), userDir, rootDir);
+    // Not resolving links: eliminate "." and also ".." where the previous element is not a link.
+    List<String> names = new ArrayList<>();
+    for (String name : absolute.fileNames) {
+      if (name.isEmpty() || name.equals(".")) {
+        continue;
+      }
+      if (name.equals("..")) {
+        if (names.isEmpty()) {
+          continue;
+        }
+        String current = getPathText(/* isAbsolutePath= */ true, names);
+        boolean isLink = DesugarBasicFileAttributes.checkExists(new File(current), false, current);
+        // Also keep ".." after a kept "..": eliminating both would yield the link itself.
+        if (!isLink && !names.get(names.size() - 1).equals("..")) {
+          names.remove(names.size() - 1);
+          continue;
+        }
+      }
+      names.add(name);
+    }
+    DesugarUnixPath result =
+        new DesugarUnixPath(fileSystem, /* isAbsolutePath= */ true, names, userDir, rootDir);
+    // Check that the file exists, without following links.
+    DesugarBasicFileAttributes.checkExists(result.toFile(), false, result.toString());
+    return result;
   }
 
   @Override

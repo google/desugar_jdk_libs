@@ -53,6 +53,7 @@ import java.nio.file.spi.FileSystemProvider;
 import java.nio.file.spi.FileTypeDetector;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
@@ -265,21 +266,18 @@ public class DesugarLinuxFileSystemProvider extends FileSystemProvider {
   @Override
   public <V extends FileAttributeView> V getFileAttributeView(
       Path path, Class<V> type, LinkOption... options) {
-    if (type == null) {
-      throw new NullPointerException();
-    }
-    if (type == BasicFileAttributeView.class) {
-      return type.cast(new DesugarBasicFileAttributeView(path));
+    Objects.requireNonNull(path);
+    boolean followLinks = DesugarUtil.followLinks(options);
+    if (Objects.requireNonNull(type) == BasicFileAttributeView.class) {
+      return type.cast(new DesugarBasicFileAttributeView(path, followLinks));
     }
     return null;
   }
 
   @Override
   public void checkAccess(Path path, AccessMode... modes) throws IOException {
-    File file = path.toFile();
-    if (!file.exists()) {
-      throw new NoSuchFileException(path.toString());
-    }
+    File file = DesugarBasicFileAttributes.toFile(path);
+    DesugarBasicFileAttributes.checkExists(file, /* followLinks= */ true, path.toString());
     boolean permittedToAccess = true;
     for (AccessMode accessMode : modes) {
       switch (accessMode) {
@@ -302,66 +300,39 @@ public class DesugarLinuxFileSystemProvider extends FileSystemProvider {
   @Override
   public <A extends BasicFileAttributes> A readAttributes(
       Path path, Class<A> type, LinkOption... options) throws IOException {
-    Class<? extends BasicFileAttributeView> view;
-    if (type == BasicFileAttributes.class) {
-      view = BasicFileAttributeView.class;
-    } else {
+    if (Objects.requireNonNull(type) != BasicFileAttributes.class) {
       throw new UnsupportedOperationException();
     }
-    return type.cast(getFileAttributeView(path, view, options).readAttributes());
+    return type.cast(basicView(path, options).readAttributes());
   }
 
   @Override
   public Map<String, Object> readAttributes(Path path, String attributes, LinkOption... options)
       throws IOException {
-    int attributesTypeIndexEnd = attributes.indexOf(":");
-    final Class<? extends BasicFileAttributeView> attributeViewType;
-    final String[] requestedAttributes;
-    if (attributesTypeIndexEnd == -1) {
-      attributeViewType = BasicFileAttributeView.class;
-      requestedAttributes = attributes.split(",");
-    } else {
-      String attributeTypeSpec = attributes.substring(0, attributesTypeIndexEnd);
-      if ("basic".equals(attributeTypeSpec)) {
-        attributeViewType = BasicFileAttributeView.class;
-      } else {
-        throw new UnsupportedOperationException(
-            String.format("Requested attribute type for: %s is not available.", attributeTypeSpec));
-      }
-      requestedAttributes = attributes.substring(attributesTypeIndexEnd + 1).split(",");
-    }
-    if (attributeViewType == BasicFileAttributeView.class) {
-      DesugarBasicFileAttributeView attrView = new DesugarBasicFileAttributeView(path);
-      return attrView.readAttributes(requestedAttributes);
-    }
-    throw new AssertionError("Unexpected View '" + attributeViewType + "' requested");
+    return basicView(path, options).readAttributes(basicAttributeNames(attributes).split(","));
   }
 
   @Override
   public void setAttribute(Path path, String attribute, Object value, LinkOption... options)
       throws IOException {
-    int attributesTypeIndexEnd = attribute.indexOf(":");
-    final Class<? extends BasicFileAttributeView> attributeViewType;
-    final String requestedAttribute;
-    if (attributesTypeIndexEnd == -1) {
-      attributeViewType = BasicFileAttributeView.class;
-      requestedAttribute = attribute;
-    } else {
-      String attributeTypeSpec = attribute.substring(0, attributesTypeIndexEnd);
-      if ("basic".equals(attributeTypeSpec)) {
-        attributeViewType = BasicFileAttributeView.class;
-      } else {
-        throw new UnsupportedOperationException(
-            String.format("Requested attribute type for: %s is not available.", attributeTypeSpec));
-      }
-      requestedAttribute = attribute.substring(attributesTypeIndexEnd + 1);
+    basicView(path, options).setAttribute(basicAttributeNames(attribute), value);
+  }
+
+  private static DesugarBasicFileAttributeView basicView(Path path, LinkOption... options) {
+    return new DesugarBasicFileAttributeView(
+        Objects.requireNonNull(path), DesugarUtil.followLinks(options));
+  }
+
+  /** Returns the attribute names of {@code [basic:]names}, as only the basic view is supported. */
+  private static String basicAttributeNames(String attributes) {
+    int index = attributes.indexOf(':');
+    if (index != -1 && !attributes.startsWith("basic:")) {
+      throw new UnsupportedOperationException(
+          String.format(
+              "Requested attribute type for: %s is not available.",
+              attributes.substring(0, index)));
     }
-    if (attributeViewType == BasicFileAttributeView.class) {
-      DesugarBasicFileAttributeView attrView = new DesugarBasicFileAttributeView(path);
-      attrView.setAttribute(requestedAttribute, value);
-      return;
-    }
-    throw new AssertionError("Unexpected View '" + attributeViewType + "' requested");
+    return attributes.substring(index + 1);
   }
 
   FileTypeDetector getFileTypeDetector() {

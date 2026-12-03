@@ -26,6 +26,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.AccessMode;
+import java.nio.file.FileSystemException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
@@ -33,27 +34,31 @@ import java.nio.file.attribute.FileTime;
 class DesugarBasicFileAttributeView extends DesugarAbstractBasicFileAttributeView {
 
   private final Path path;
+  private final boolean followLinks;
 
-  public DesugarBasicFileAttributeView(Path path) {
+  DesugarBasicFileAttributeView(Path path, boolean followLinks) {
     this.path = path;
+    this.followLinks = followLinks;
   }
 
   @Override
   public BasicFileAttributes readAttributes() throws IOException {
-    path.getFileSystem().provider().checkAccess(path);
-    return DesugarBasicFileAttributes.create(path.toFile());
+    return DesugarBasicFileAttributes.create(
+        DesugarBasicFileAttributes.toFile(path), followLinks, path.toString());
   }
 
   @Override
   public void setTimes(FileTime lastModifiedTime, FileTime lastAccessTime, FileTime createTime)
       throws IOException {
-    // null => don't change
-    if (lastModifiedTime == null && lastAccessTime == null) {
-      // no effect
+    // null => don't change, and only the last modified time can be changed.
+    if (lastModifiedTime == null) {
       return;
     }
+    File file = DesugarBasicFileAttributes.toFile(path);
+    if (!followLinks && DesugarBasicFileAttributes.checkExists(file, false, path.toString())) {
+      throw new FileSystemException(path.toString(), null, "Unable to set times of symbolic link");
+    }
     path.getFileSystem().provider().checkAccess(path, AccessMode.WRITE);
-    File file = path.toFile();
     boolean setLastModifiedSuccessfully = file.setLastModified(lastModifiedTime.to(MILLISECONDS));
     if (!setLastModifiedSuccessfully) {
       throw new IOException("File.setLastModified did not succeed on " + path);
